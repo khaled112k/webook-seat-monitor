@@ -33,7 +33,6 @@ def images_significantly_different(img1: Image.Image, img2: Image.Image, thresho
 
 
 def dismiss_cookie_banner(page):
-    """إغلاق نافذة الكوكيز بالضغط على قبول الكل"""
     try:
         accept_btn = page.get_by_role("button", name="قبول الكل")
         if accept_btn.is_visible(timeout=5000):
@@ -45,11 +44,9 @@ def dismiss_cookie_banner(page):
 
 
 def try_auto_login(page):
-    """الانتقال لشاشة البريد وتعبئة بيانات تسجيل الدخول"""
     if not WEBOOK_EMAIL or not WEBOOK_PASSWORD:
         return
 
-    # 1. الضغط على زر "تابع باستخدام البريد الإلكتروني" إن ظهر
     try:
         continue_email_btn = page.get_by_role("button", name="تابع باستخدام البريد الإلكتروني")
         if continue_email_btn.is_visible(timeout=4000):
@@ -58,7 +55,6 @@ def try_auto_login(page):
     except Exception:
         pass
 
-    # 2. إدخال البريد الإلكتروني
     email_input = page.locator('input[type="email"], input[name="email"]').first
     if email_input.is_visible(timeout=4000):
         email_input.fill(WEBOOK_EMAIL)
@@ -67,7 +63,6 @@ def try_auto_login(page):
             next_btn.click()
             page.wait_for_timeout(2500)
 
-    # 3. إدخال كلمة المرور والضغط على تسجيل الدخول
     pass_input = page.locator('input[type="password"]').first
     if pass_input.is_visible(timeout=5000):
         pass_input.fill(WEBOOK_PASSWORD)
@@ -97,16 +92,12 @@ def main():
         page.goto(BOOKING_URL, wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(4000)
 
-        # الخطوة 1: تخطي نافذة الكوكيز
         dismiss_cookie_banner(page)
-
-        # الخطوة 2: تعبئة بيانات تسجيل الدخول
         try_auto_login(page)
         page.wait_for_timeout(5000)
 
         full_screenshot = page.screenshot(full_page=False)
 
-        # التحقق مما إذا كانت الصفحة متوقفة عند تسجيل الدخول أو reCAPTCHA
         if page.locator('input[type="password"]').is_visible():
             print("توقف السكربت عند شاشة تسجيل الدخول بسبب reCAPTCHA أو تحقق أمني.")
             send_telegram_photo(
