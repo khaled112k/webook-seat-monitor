@@ -1,0 +1,4 @@
+numpy==2.5.5
+pillow==13.0.0
+mss==10.2.0
+requests==2.34.2
