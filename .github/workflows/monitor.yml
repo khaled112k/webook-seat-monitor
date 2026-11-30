@@ -1,0 +1,45 @@
+name: Monitor Seat Map
+
+on:
+  schedule:
+    # يعمل كل 5 دقائق (الحد الأدنى المعتاد لجدولة cron في GitHub Actions)
+    - cron: "*/5 * * * *"
+  workflow_dispatch: # يسمح لك بتشغيله يدوياً متى شئت من تبويب Actions
+
+permissions:
+  contents: write
+
+jobs:
+  check-map:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Run monitor script
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEBOOK_STORAGE_STATE: ${{ secrets.WEBOOK_STORAGE_STATE }}
+        run: python webook_monitor.py
+
+      - name: Save updated reference image if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git status --porcelain | grep -q "last_map.png"; then
+            git add last_map.png
+            git commit -m "Update reference map image"
+            git push
+          fi
