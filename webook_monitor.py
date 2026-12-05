@@ -267,6 +267,24 @@ def take_screenshot(page):
     return Image.open(io.BytesIO(page.screenshot(scale="css"))).convert("RGB")
 
 
+def send_diagnosis(page):
+    """عند فشل الفتح: يرسل لقطة + عنوان الصفحة ونصها، لنعرف ماذا ترى GitHub فعلًا."""
+    try:
+        title = page.title()
+    except Exception:
+        title = "?"
+    try:
+        text = " ".join(page.locator("body").inner_text(timeout=5000).split())[:300]
+    except Exception:
+        text = ""
+    try:
+        png = page.screenshot(scale="css")
+        caption = ("تشخيص: العنوان=%s | الرابط=%s | النص=%s" % (title, page.url, text))[:1000]
+        tg("sendPhoto", {"caption": caption}, {"photo": ("diag.png", png)})
+    except Exception as e:
+        print("تعذر إرسال التشخيص:", type(e).__name__)
+
+
 STATUS_MESSAGES = {
     "ok": "✅ المراقبة شغّالة: فتحت الخريطة وتفحص الأقسام.",
     "blocked": "⚠️ ويبوك/Cloudflare منع فتح الخريطة من سيرفر GitHub. أعيد المحاولة.",
@@ -298,6 +316,8 @@ def run():
                     last_open = time.time() if result == "ok" else time.time() - REFRESH_EVERY + 60
                     if result != status:
                         tg("sendMessage", {"text": STATUS_MESSAGES[result]})
+                        if result != "ok":
+                            send_diagnosis(page)
                         status = result
                     fails = 0 if result == "ok" else fails + 1
                     if fails >= MAX_FAILS:
