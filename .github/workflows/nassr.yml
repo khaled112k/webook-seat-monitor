@@ -1,0 +1,53 @@
+name: nassr
+
+# تجربة فعالية النصر × الهلال بروكسي سكني. تشغيل يدوي فقط (Run workflow).
+# mode=snap : يرسل لقطة معايرة بشبكة إحداثيات (لتحديد مواقع الأقسام)
+# mode=watch: يراقب الأقسام الموجودة في sections_nassr.txt
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "snap = لقطة معايرة، watch = مراقبة"
+        type: choice
+        options: [snap, watch]
+        default: snap
+      minutes:
+        description: "مدة المراقبة بالدقائق (watch فقط)"
+        default: "120"
+
+concurrency:
+  group: nassr
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt && playwright install --with-deps chromium
+      - name: Tests
+        run: python -m unittest discover -s tests
+      - name: Run
+        run: |
+          if [ "${{ inputs.mode }}" = "snap" ]; then python webook_monitor.py --snap; else python webook_monitor.py; fi
+        env:
+          PYTHONUNBUFFERED: "1"
+          EVENT_URL: https://webook.com/ar/SA/RUH/sports-event/events/rsl-26-27-nassr-vs-al-hilal-m7g1a8l6z5/book
+          EVENT_NAME: النصر والهلال
+          SECTIONS_FILE: sections_nassr.txt
+          POSITIONS_FILE: sections_nassr.json
+          ANYTIME: "1"
+          RUN_MINUTES: ${{ inputs.minutes || '120' }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEBOOK_STATE: ${{ secrets.WEBOOK_STATE }}
