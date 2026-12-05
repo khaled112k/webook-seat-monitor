@@ -33,6 +33,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageStat
 # ======================================================================
 HERE = Path(__file__).resolve().parent
 EVENT_URL = os.environ.get("EVENT_URL") or "https://webook.com/ar/events/afc-elite-al-hilal-vs-al-ain-17635907/book"
+EVENT_NAME = os.environ.get("EVENT_NAME") or "الهلال والعين"   # الاسم الظاهر في التنبيه
 VIEWPORT = {"width": 1400, "height": 1400}  # لا تغيّره بدون تحديث sections.json
 SECTIONS_FILE = HERE / "sections.txt"
 POSITIONS_FILE = HERE / "sections.json"
@@ -202,8 +203,14 @@ def make_alert_image(img, positions, names):
 
 
 def send_alert(changed, img, positions):
-    lines = [f"{'🎟' if k == 'نزلت تذاكر' else '🔔'} {n}: {k}" for n, k in changed]
-    text = "\n".join(lines) + f"\n{EVENT_URL}"
+    kinds = {k for _, k in changed}
+    if "نزلت تذاكر" in kinds:
+        title = f"🎟 طرح تذاكر {EVENT_NAME}"
+    elif kinds == {"رجع غير متاح"}:
+        title = f"⛔ رجعت أقسام غير متاحة ({EVENT_NAME})"
+    else:
+        title = f"🔔 تغيّر في خريطة {EVENT_NAME}"
+    text = f"{title}\n\n📍 الأقسام: " + "، ".join(n for n, _ in changed) + f"\n\n🔗 رابط الفعالية:\n{EVENT_URL}"
     print(time.strftime("%H:%M:%S"), text.replace("\n", " | "))
     photo = make_alert_image(img, positions, [n for n, _ in changed])
     tg("sendPhoto", {"caption": text}, {"photo": ("alert.png", photo)}) or tg("sendMessage", {"text": text})
