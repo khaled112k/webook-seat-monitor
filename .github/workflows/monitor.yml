@@ -2,7 +2,7 @@ name: monitor
 
 on:
   schedule:
-    - cron: "0 */6 * * *"   # احتياطي: يبدأ تشغيل جديد كل 6 ساعات لو توقف
+    - cron: "0 9 * * *"   # كل يوم 12 ظهرًا بتوقيت الرياض (09:00 UTC)
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +34,8 @@ jobs:
           RUN_MINUTES: "345"
       - name: Start next run (only after a full successful run)
         if: success()
-        run: gh workflow run monitor.yml
+        run: |
+          H=$(TZ=Asia/Riyadh date +%-H)
+          if [ "$H" -ge 12 ] && [ "$H" -lt 23 ]; then gh workflow run monitor.yml; else echo "خارج ساعات المراقبة"; fi
         env:
           GH_TOKEN: ${{ github.token }}
