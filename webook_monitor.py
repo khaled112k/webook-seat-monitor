@@ -25,7 +25,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 # ======================================================================
 # 1) الإعدادات: هنا تعدّل
@@ -101,6 +101,12 @@ def is_colored(img, pos):
                                val.point(lambda x: 255 if x >= VAL_MIN * 255 else 0))
     hist = mask.histogram()
     return hist[255] / max(sum(hist), 1) >= COLOR_FRAC
+
+
+def is_blank(img, positions, names):
+    """لقطة سوداء/فاضية (الخريطة ما انرسمت بعد)؟ نقيس تباين البكسلات داخل مربعات الأقسام المراقبة."""
+    best = max(ImageStat.Stat(img.crop(box_of(positions[n])).convert("L")).stddev[0] for n in names)
+    return best < 6
 
 
 class Detector:
@@ -348,6 +354,10 @@ def run():
                     if result != "ok":
                         continue
                 img = take_screenshot(page)
+                if is_blank(img, positions, names):   # الخريطة ما انرسمت: لا نعتمدها مرجعًا ولا نقارن بها
+                    print("لقطة فاضية، أنتظر رسم الخريطة")
+                    time.sleep(SHOT_EVERY)
+                    continue
                 if not started_up:
                     started_up = True
                     startup_check(img, positions, names)
