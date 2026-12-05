@@ -1,131 +1,330 @@
+"""مراقب خريطة ويبوك (مباراة الهلال × العين).
+
+يفتح صفحة الحجز، ويصوّر الخريطة كل 5 ثواني، وإذا تغيّر شكل قسم من الأقسام المراقبة
+يرسل لك تنبيه تيليجرام بصورة مكبّرة وإطار أحمر على القسم. يحدّث الصفحة كل 10 دقائق
+لأن مدة الحجز 10 دقائق.
+
+الملفات:
+  webook_monitor.py  هذا السكربت
+  sections.txt       الأقسام المراقبة مفصولة بفاصلة (مثال: S40,S43,S9)
+  sections.json      مواقع مراكز الأقسام بالبكسل (للشاشة 1400x1400)
+  .github/workflows/monitor.yml  التشغيل على GitHub
+
+الأسرار (Settings > Secrets and variables > Actions):
+  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID  بوت تيليجرام ومحادثتك الخاصة
+  WEBOOK_STATE                          كوكيز حسابك بصيغة JSON (من Cookie-Editor)
+"""
 import io
+import json
 import os
-import requests
-from PIL import Image, ImageChops, ImageStat
-from playwright.sync_api import sync_playwright
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
 
-BOOKING_URL = "https://webook.com/blustore/ar/events/afc-elite-al-hilal-vs-al-ain-17635907/book"
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-WEBOOK_EMAIL = os.environ.get("WEBOOK_EMAIL", "").strip()
-WEBOOK_PASSWORD = os.environ.get("WEBOOK_PASSWORD", "").strip()
-BASE_IMAGE_PATH = "last_map.png"
+from PIL import Image, ImageChops, ImageDraw
 
+# ======================================================================
+# 1) الإعدادات: هنا تعدّل
+# ======================================================================
+HERE = Path(__file__).resolve().parent
+EVENT_URL = os.environ.get("EVENT_URL") or "https://webook.com/ar/events/afc-elite-al-hilal-vs-al-ain-17635907/book"
+VIEWPORT = {"width": 1400, "height": 1400}  # لا تغيّره بدون تحديث sections.json
+SECTIONS_FILE = HERE / "sections.txt"
+POSITIONS_FILE = HERE / "sections.json"
 
-def send_telegram_photo(image_bytes: bytes, caption: str):
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
-    files = {"photo": ("map_update.png", image_bytes, "image/png")}
-    data = {"chat_id": TELEGRAM_CHAT_ID, "caption": caption}
-    requests.post(url, data=data, files=files, timeout=20).raise_for_status()
+SHOT_EVERY = float(os.environ.get("SHOT_EVERY") or 5)                 # ثواني بين اللقطات
+REFRESH_EVERY = float(os.environ.get("REFRESH_MINUTES") or 10) * 60   # تحديث الصفحة (مدة الحجز 10 دقائق)
+RUN_MINUTES = float(os.environ.get("RUN_MINUTES") or 345)             # مدة تشغيل واحدة قبل الخروج
 
-
-def crop_center_map(img: Image.Image) -> Image.Image:
-    w, h = img.size
-    return img.crop((int(w * 0.15), int(h * 0.22), int(w * 0.85), int(h * 0.88)))
-
-
-def images_significantly_different(img1: Image.Image, img2: Image.Image, threshold: float = 1.8) -> bool:
-    diff = ImageChops.difference(img1.convert("RGB"), img2.convert("RGB"))
-    stat = ImageStat.Stat(diff)
-    return (sum(stat.mean) / len(stat.mean)) > threshold
-
-
-def dismiss_cookie_banner(page):
-    try:
-        accept_btn = page.get_by_role("button", name="قبول الكل")
-        if accept_btn.is_visible(timeout=5000):
-            accept_btn.click()
-            page.wait_for_timeout(1500)
-            print("تم تخطي نافذة الكوكيز.")
-    except Exception:
-        pass
+BOX_W, BOX_H = 24, 20     # نصف عرض/ارتفاع المنطقة المقارنة حول مركز القسم
+PIXEL_DELTA = 40          # أقل فرق لون (0-255) لاعتبار البكسل "تغيّر"
+CHANGE_FRAC = 0.04        # نسبة البكسلات المتغيّرة داخل القسم لاعتباره تغيّر
+CONFIRM_FRAMES = 2        # لازم يثبت التغيّر على هذا العدد من اللقطات المتتالية (يتجاهل الوميض)
+SAT_MIN, VAL_MIN, COLOR_FRAC = 0.35, 0.25, 0.12   # تعريف "قسم ملوّن" = تذاكر متاحة
+CROP = {"left": 130, "right": 70, "top": 130, "bottom": 130, "zoom": 2}  # قص وتكبير صورة التنبيه
+MAX_FAILS = 5             # عدد محاولات فتح الخريطة الفاشلة المتتالية قبل التوقف
 
 
-def try_auto_login(page):
-    if not WEBOOK_EMAIL or not WEBOOK_PASSWORD:
-        return
-
-    try:
-        continue_email_btn = page.get_by_role("button", name="تابع باستخدام البريد الإلكتروني")
-        if continue_email_btn.is_visible(timeout=4000):
-            continue_email_btn.click()
-            page.wait_for_timeout(2000)
-    except Exception:
-        pass
-
-    email_input = page.locator('input[type="email"], input[name="email"]').first
-    if email_input.is_visible(timeout=4000):
-        email_input.fill(WEBOOK_EMAIL)
-        next_btn = page.locator('button[type="submit"]').first
-        if next_btn.is_visible():
-            next_btn.click()
-            page.wait_for_timeout(2500)
-
-    pass_input = page.locator('input[type="password"]').first
-    if pass_input.is_visible(timeout=5000):
-        pass_input.fill(WEBOOK_PASSWORD)
-        page.wait_for_timeout(1500)
-        submit_btn = page.locator('button[type="submit"]').first
-        if submit_btn.is_visible():
-            submit_btn.click()
-            page.wait_for_timeout(6000)
+# ======================================================================
+# 2) الأقسام والمواقع
+# ======================================================================
+def normalize(name):
+    """S9 و s09 و S09 كلها تصير S09. الأقسام الرقمية (101) تبقى كما هي."""
+    name = name.strip().upper()
+    m = re.fullmatch(r"S(\d+)", name)
+    return f"S{int(m.group(1)):02d}" if m else name
 
 
-def main():
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=[
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-blink-features=AutomationControlled",
-            ],
-        )
-        context = browser.new_context(
-            viewport={"width": 1366, "height": 900},
-            locale="ar-SA",
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        )
-        page = context.new_page()
-        page.goto(BOOKING_URL, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(4000)
+def load_positions():
+    data = json.loads(POSITIONS_FILE.read_text(encoding="utf-8"))
+    return {normalize(k): tuple(v) for k, v in data.items()}
 
-        dismiss_cookie_banner(page)
-        try_auto_login(page)
-        page.wait_for_timeout(5000)
 
-        full_screenshot = page.screenshot(full_page=False)
+def watched_sections(positions):
+    """الأقسام المراقبة من متغير WATCH أو sections.txt. غير المعروف يوقف التشغيل برسالة واضحة."""
+    raw = os.environ.get("WATCH") or (SECTIONS_FILE.read_text(encoding="utf-8") if SECTIONS_FILE.exists() else "")
+    names = [normalize(x) for x in raw.replace("\n", ",").split(",") if x.strip()]
+    unknown = [n for n in names if n not in positions]
+    if unknown:
+        raise SystemExit("أقسام غير موجودة في sections.json: " + ", ".join(unknown))
+    if not names:
+        raise SystemExit("sections.txt فاضي")
+    return list(dict.fromkeys(names))
 
-        if page.locator('input[type="password"]').is_visible():
-            print("توقف السكربت عند شاشة تسجيل الدخول بسبب reCAPTCHA أو تحقق أمني.")
-            send_telegram_photo(
-                full_screenshot,
-                "⚠️ تخطى الكوكيز وأدخل البيانات، لكنه توقف عند reCAPTCHA في شاشة الدخول."
-            )
-            browser.close()
-            return
 
-        current_cropped = crop_center_map(Image.open(io.BytesIO(full_screenshot)))
+# ======================================================================
+# 3) كشف التغيّر
+# ======================================================================
+def box_of(pos, w=BOX_W, h=BOX_H):
+    x, y = pos
+    return (x - w, y - h, x + w, y + h)
 
-        if not os.path.exists(BASE_IMAGE_PATH):
-            current_cropped.save(BASE_IMAGE_PATH)
-            print("تم حفظ الصورة المرجعية الأولى (last_map.png).")
-        else:
-            base_cropped = Image.open(BASE_IMAGE_PATH)
-            if images_significantly_different(base_cropped, current_cropped):
-                print("تم رصد تغيير في الخريطة!")
-                current_cropped.save(BASE_IMAGE_PATH)
-                send_telegram_photo(
-                    full_screenshot,
-                    "🚨 تحديث في خريطة مباراة الهلال والعين! تغيرت حالة المقاعد الآن."
-                )
+
+def change_fraction(a, b, pos):
+    """نسبة البكسلات اللي تغيّر لونها بوضوح بين الصورتين داخل مربع القسم."""
+    box = box_of(pos)
+    d = ImageChops.difference(a.crop(box), b.crop(box))
+    r, g, bl = d.split()
+    strongest = ImageChops.lighter(ImageChops.lighter(r, g), bl)
+    hist = strongest.point(lambda v: 255 if v > PIXEL_DELTA else 0).histogram()
+    return hist[255] / max(sum(hist), 1)
+
+
+def is_colored(img, pos):
+    """هل القسم ملوّن (تشبّع وسطوع كافيين)؟ الملوّن = فيه تذاكر."""
+    _, sat, val = img.crop(box_of(pos, 16, 12)).convert("HSV").split()
+    mask = ImageChops.multiply(sat.point(lambda x: 255 if x >= SAT_MIN * 255 else 0),
+                               val.point(lambda x: 255 if x >= VAL_MIN * 255 else 0))
+    hist = mask.histogram()
+    return hist[255] / max(sum(hist), 1) >= COLOR_FRAC
+
+
+class Detector:
+    """يقارن كل لقطة بالمرجع. التغيّر يثبت بعد CONFIRM_FRAMES لقطات متتالية ثم يتحدّث المرجع."""
+
+    def __init__(self, names, positions):
+        self.names, self.positions = names, positions
+        self.base = None
+        self.streak = {n: 0 for n in names}
+
+    def update(self, img):
+        """يرجّع قائمة (القسم، النوع) للأقسام اللي ثبت تغيّرها في هذه اللقطة."""
+        if self.base is None:
+            self.base = img.copy()
+            return []
+        changed = []
+        for n in self.names:
+            pos = self.positions[n]
+            if change_fraction(self.base, img, pos) >= CHANGE_FRAC:
+                self.streak[n] += 1
             else:
-                print("لا يوجد تغيير في الخريطة.")
+                self.streak[n] = 0
+            if self.streak[n] >= CONFIRM_FRAMES:
+                was, now = is_colored(self.base, pos), is_colored(img, pos)
+                kind = "نزلت تذاكر" if now and not was else "رجع غير متاح" if was and not now else "تغيّر"
+                changed.append((n, kind))
+                self.base.paste(img.crop(box_of(pos)), box_of(pos))  # المرجع الجديد
+                self.streak[n] = 0
+        return changed
 
+
+# ======================================================================
+# 4) تيليجرام وصورة التنبيه
+# ======================================================================
+def tg(method, fields, files=None):
+    """يرسل طلبًا لتيليجرام لمحادثتك الخاصة فقط (التوكن لا يُطبع)."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_TOKEN")
+    chat = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID")
+    if not (token and chat):
+        print("(تيليجرام غير مضبوط: TELEGRAM_BOT_TOKEN و TELEGRAM_CHAT_ID)")
+        return False
+    fields = dict(fields, chat_id=chat)
+    try:
+        if files:
+            boundary = uuid.uuid4().hex
+            body = b""
+            for k, v in fields.items():
+                body += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+            for k, (name, data) in files.items():
+                body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{name}"\r\n'
+                         f'Content-Type: image/png\r\n\r\n').encode() + data + b"\r\n"
+            body += f"--{boundary}--\r\n".encode()
+            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", body,
+                                         {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        else:
+            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}",
+                                         urllib.parse.urlencode(fields).encode())
+        urllib.request.urlopen(req, timeout=30)
+        return True
+    except Exception as e:
+        print("فشل إرسال تيليجرام:", type(e).__name__)
+        return False
+
+
+def make_alert_image(img, positions, names):
+    """إطار أحمر حول كل قسم تغيّر، ثم قص المنطقة حولها وتكبيرها."""
+    img = img.copy()
+    draw = ImageDraw.Draw(img)
+    for n in names:
+        draw.rectangle(box_of(positions[n]), outline=(255, 40, 40), width=3)
+    xs = [positions[n][0] for n in names]
+    ys = [positions[n][1] for n in names]
+    box = (max(0, min(xs) - CROP["left"]), max(0, min(ys) - CROP["top"]),
+           min(img.width, max(xs) + CROP["right"]), min(img.height, max(ys) + CROP["bottom"]))
+    crop = img.crop(box)
+    crop = crop.resize((crop.width * CROP["zoom"], crop.height * CROP["zoom"]), Image.LANCZOS)
+    out = io.BytesIO()
+    crop.save(out, "PNG")
+    return out.getvalue()
+
+
+def send_alert(changed, img, positions):
+    lines = [f"{'🎟' if k == 'نزلت تذاكر' else '🔔'} {n}: {k}" for n, k in changed]
+    text = "\n".join(lines) + f"\n{EVENT_URL}"
+    print(time.strftime("%H:%M:%S"), text.replace("\n", " | "))
+    photo = make_alert_image(img, positions, [n for n, _ in changed])
+    tg("sendPhoto", {"caption": text}, {"photo": ("alert.png", photo)}) or tg("sendMessage", {"text": text})
+
+
+# ======================================================================
+# 5) فتح الخريطة
+# ======================================================================
+def make_context(browser, raw):
+    """سياق متصفح مسجّل الدخول من الكوكيز (JSON من Cookie-Editor أو {"cookies": [...]})."""
+    ctx = browser.new_context(viewport=VIEWPORT, device_scale_factor=1, locale="ar-SA")
+    if not raw:
+        print("تنبيه: WEBOOK_STATE غير مضبوط، سأفتح الصفحة بدون تسجيل دخول")
+        return ctx
+    data = json.loads(raw)
+    items = data.get("cookies", []) if isinstance(data, dict) else data
+    same_site = {"no_restriction": "None", "none": "None", "lax": "Lax", "strict": "Strict"}
+    added = 0
+    for c in items:
+        try:
+            ss = same_site.get(str(c.get("sameSite", "")).lower(), "Lax")
+            exp = c.get("expires", c.get("expirationDate"))
+            ctx.add_cookies([{
+                "name": str(c["name"]), "value": str(c["value"]), "domain": str(c["domain"]),
+                "path": str(c.get("path") or "/"),
+                "expires": float(exp) if exp not in (None, "", False) and not c.get("session") else -1,
+                "httpOnly": bool(c.get("httpOnly")),
+                "secure": bool(c.get("secure")) or ss == "None",
+                "sameSite": ss,
+            }])
+            added += 1
+        except Exception:
+            pass  # كوكي ناقص: نتجاوزه
+    print("كوكيز محمّلة:", added, "من", len(items))
+    return ctx
+
+
+def dismiss_popups(page):
+    """يقفل نافذة الكوكيز ونافذة شرح اختيار المقعد (الثانية داخل إطار الخريطة)."""
+    for name in ["رفض الكل الغير ضروري", "حسناً", "حسنا"]:
+        for frame in list(page.frames):
+            try:
+                frame.get_by_text(name, exact=True).first.click(timeout=2500)
+                page.wait_for_timeout(1200)
+                break
+            except Exception:
+                pass
+
+
+def find_map_frame(page, timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        for frame in page.frames:
+            if "seatcloud" in frame.url:
+                return frame
+        time.sleep(1)
+    return None
+
+
+def open_map(page, settle_ms=8000):
+    """يفتح (أو يحدّث) صفحة الحجز ويجهّز الخريطة. يرجّع: ok / login / blocked."""
+    page.goto(EVENT_URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(5000)
+    dismiss_popups(page)
+    frame = find_map_frame(page)
+    if not frame:
+        try:
+            text = page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            text = ""
+        return "login" if "تسجيل الدخول" in text else "blocked"
+    page.wait_for_timeout(settle_ms)   # ينتظر رسم الخريطة
+    dismiss_popups(page)               # نافذة الشرح تظهر بعد تحميل الخريطة
+    page.wait_for_timeout(1500)
+    return "ok"
+
+
+def take_screenshot(page):
+    page.mouse.move(2, 2)  # نبعد الماوس حتى لا يلوّن قسمًا بالتحويم
+    return Image.open(io.BytesIO(page.screenshot(scale="css"))).convert("RGB")
+
+
+STATUS_MESSAGES = {
+    "ok": "✅ المراقبة شغّالة: فتحت الخريطة وتفحص الأقسام.",
+    "blocked": "⚠️ ويبوك/Cloudflare منع فتح الخريطة من سيرفر GitHub. أعيد المحاولة.",
+    "login": "⚠️ الجلسة انتهت. حدّث السر WEBOOK_STATE بكوكيز جديدة.",
+    "error": "⚠️ خطأ أثناء المراقبة، راجع سجل Actions.",
+}
+
+
+# ======================================================================
+# 6) الحلقة الرئيسية
+# ======================================================================
+def run():
+    from playwright.sync_api import sync_playwright
+    positions = load_positions()
+    names = watched_sections(positions)
+    print("الأقسام المراقبة:", ", ".join(names))
+    print("الرابط:", EVENT_URL)
+    detector = Detector(names, positions)
+    end = time.time() + RUN_MINUTES * 60
+    status, fails, last_open, code = None, 0, 0.0, 0
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
+        while time.time() < end:
+            started = time.time()
+            try:
+                if started - last_open >= REFRESH_EVERY:      # تحديث كل 10 دقائق
+                    result = open_map(page)
+                    last_open = time.time() if result == "ok" else time.time() - REFRESH_EVERY + 60
+                    if result != status:
+                        tg("sendMessage", {"text": STATUS_MESSAGES[result]})
+                        status = result
+                    fails = 0 if result == "ok" else fails + 1
+                    if fails >= MAX_FAILS:
+                        print("توقف: فشل فتح الخريطة", MAX_FAILS, "مرات متتالية")
+                        code = 3   # يمنع إعادة التشغيل الفوري (الجدولة تعيد المحاولة لاحقًا)
+                        break
+                    if result != "ok":
+                        continue
+                img = take_screenshot(page)
+                changed = detector.update(img)
+                if changed:
+                    send_alert(changed, img, positions)
+            except Exception as e:
+                print("خطأ:", type(e).__name__, str(e)[:200])
+                last_open = 0.0   # نعيد فتح الصفحة في الدورة القادمة
+                if status != "error":
+                    tg("sendMessage", {"text": STATUS_MESSAGES["error"]})
+                    status = "error"
+                time.sleep(10)
+            time.sleep(max(0.0, SHOT_EVERY - (time.time() - started)))
         browser.close()
+    print("انتهت مدة التشغيل.")
+    return code
 
 
 if __name__ == "__main__":
-    main()
+    if "--test" in sys.argv:
+        print("تم" if tg("sendMessage", {"text": "✅ تجربة تنبيه webook-seat-monitor"}) else "فشل")
+    else:
+        sys.exit(run())
