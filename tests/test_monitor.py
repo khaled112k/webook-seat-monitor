@@ -59,6 +59,15 @@ class Tests(unittest.TestCase):
         png = m.make_alert_image(fake_map(["S40", "S09"]), POS, ["S40", "S09"])
         self.assertGreater(Image.open(io.BytesIO(png)).height, 800)
 
+    def test_blank_frame_detected(self):
+        self.assertTrue(m.is_blank(Image.new("RGB", (1400, 1400), (0, 0, 0)), POS, NAMES))
+        img = fake_map()
+        d = ImageDraw.Draw(img)
+        for n in NAMES:   # نص القسم يعطي تباينًا كما في الخريطة الحقيقية
+            x, y = POS[n]
+            d.rectangle((x - 8, y - 4, x + 8, y + 4), fill=(200, 200, 200))
+        self.assertFalse(m.is_blank(img, POS, NAMES))
+
     def test_unknown_section(self):
         os.environ["WATCH"] = "S999"
         try:
