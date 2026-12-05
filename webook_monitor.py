@@ -23,6 +23,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
@@ -40,6 +41,10 @@ SHOT_EVERY = float(os.environ.get("SHOT_EVERY") or 5)                 # ثوان
 REFRESH_EVERY = float(os.environ.get("REFRESH_MINUTES") or 10) * 60   # تحديث الصفحة (مدة الحجز 10 دقائق)
 RUN_MINUTES = float(os.environ.get("RUN_MINUTES") or 345)             # مدة تشغيل واحدة قبل الخروج
 
+RIYADH = timezone(timedelta(hours=3))
+HOURS = (int(os.environ.get("START_HOUR") or 12), int(os.environ.get("END_HOUR") or 23))  # ساعات المراقبة بتوقيت الرياض
+TEST_MINUTES = 10         # مدة التشغيل لو وُجد selftest.txt (وضع التجربة: يعمل بأي وقت)
+
 BOX_W, BOX_H = 24, 20     # نصف عرض/ارتفاع المنطقة المقارنة حول مركز القسم
 PIXEL_DELTA = 40          # أقل فرق لون (0-255) لاعتبار البكسل "تغيّر"
 CHANGE_FRAC = 0.04        # نسبة البكسلات المتغيّرة داخل القسم لاعتباره تغيّر
@@ -52,6 +57,14 @@ MAX_FAILS = 5             # عدد محاولات فتح الخريطة الفا
 # ======================================================================
 # 2) الأقسام والمواقع
 # ======================================================================
+def window_end(now=None):
+    """نهاية فترة المراقبة اليوم (وقت UNIX) لو الوقت الحالي داخل الساعات، وإلا None."""
+    now = now or datetime.now(RIYADH)
+    start = now.replace(hour=HOURS[0], minute=0, second=0, microsecond=0)
+    end = now.replace(hour=HOURS[1], minute=0, second=0, microsecond=0)
+    return end.timestamp() if start <= now < end else None
+
+
 def normalize(name):
     """S9 و s09 و S09 كلها تصير S09. الأقسام الرقمية (101) تبقى كما هي."""
     name = name.strip().upper()
@@ -274,9 +287,7 @@ def take_screenshot(page):
 
 
 def startup_check(img, positions, names):
-    """تجربة عند التشغيل: صورة بإطارات على الأقسام المراقبة. وإن وُجد selftest.txt يرسل تنبيهًا تجريبيًا لقسم واحد."""
-    tg("sendPhoto", {"caption": "🧪 مواقع الأقسام المراقبة: " + ", ".join(names)},
-       {"photo": ("check.png", make_alert_image(img, positions, names))})
+    """تجربة: إن وُجد selftest.txt يرسل تنبيهًا تجريبيًا لقسم واحد (الصورة الحقيقية بإطار أحمر بدون تلوين)."""
     f = HERE / "selftest.txt"
     if not f.exists():
         return
@@ -290,7 +301,7 @@ def startup_check(img, positions, names):
     d.update(fake)
     hits = d.update(fake)
     if hits:
-        send_alert(hits, fake, positions)
+        send_alert(hits, img, positions)
 
 
 def send_diagnosis(page):
@@ -329,7 +340,14 @@ def run():
     print("الأقسام المراقبة:", ", ".join(names))
     print("الرابط:", EVENT_URL)
     detector = Detector(names, positions)
-    end = time.time() + RUN_MINUTES * 60
+    if (HERE / "selftest.txt").exists():            # وضع التجربة: بأي وقت ولمدة قصيرة
+        end = time.time() + TEST_MINUTES * 60
+    else:
+        limit = window_end()
+        if limit is None:
+            print("خارج ساعات المراقبة (%02d:00 إلى %02d:00 بتوقيت الرياض)" % HOURS)
+            return 0
+        end = min(time.time() + RUN_MINUTES * 60, limit)
     status, fails, last_open, code = None, 0, 0.0, 0
     started_up = False
     with sync_playwright() as p:
