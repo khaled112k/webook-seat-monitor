@@ -68,6 +68,15 @@ class Tests(unittest.TestCase):
             d.rectangle((x - 8, y - 4, x + 8, y + 4), fill=(200, 200, 200))
         self.assertFalse(m.is_blank(img, POS, NAMES))
 
+    def test_working_hours(self):
+        from datetime import datetime
+        day = lambda h, mi=0: datetime(2026, 12, 6, h, mi, tzinfo=m.RIYADH)
+        self.assertIsNone(m.window_end(day(11, 59)))
+        self.assertIsNotNone(m.window_end(day(12)))
+        self.assertEqual(m.window_end(day(22, 59)), day(23).timestamp())
+        self.assertIsNone(m.window_end(day(23)))
+        self.assertIsNone(m.window_end(day(2)))
+
     def test_unknown_section(self):
         os.environ["WATCH"] = "S999"
         try:
