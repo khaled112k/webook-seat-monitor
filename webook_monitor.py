@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageStat
 
 # ======================================================================
 # 1) الإعدادات: هنا تعدّل
@@ -35,8 +35,11 @@ HERE = Path(__file__).resolve().parent
 EVENT_URL = os.environ.get("EVENT_URL") or "https://webook.com/ar/events/afc-elite-al-hilal-vs-al-ain-17635907/book"
 EVENT_NAME = os.environ.get("EVENT_NAME") or "الهلال والعين"   # الاسم الظاهر في التنبيه
 VIEWPORT = {"width": 1400, "height": 1400}  # لا تغيّره بدون تحديث sections.json
-SECTIONS_FILE = HERE / "sections.txt"
-POSITIONS_FILE = HERE / "sections.json"
+SECTIONS_FILE = HERE / (os.environ.get("SECTIONS_FILE") or "sections.txt")      # الأقسام المراقبة
+POSITIONS_FILE = HERE / (os.environ.get("POSITIONS_FILE") or "sections.json")   # مواقع الأقسام على الخريطة
+PROXY = {"server": os.environ["PROXY_SERVER"],                                  # بروكسي اختياري (من أسرار GitHub)
+         "username": os.environ.get("PROXY_USERNAME", ""),
+         "password": os.environ.get("PROXY_PASSWORD", "")} if os.environ.get("PROXY_SERVER") else None
 
 SHOT_EVERY = float(os.environ.get("SHOT_EVERY") or 5)                 # ثواني بين اللقطات
 REFRESH_EVERY = float(os.environ.get("REFRESH_MINUTES") or 10) * 60   # تحديث الصفحة (مدة الحجز 10 دقائق)
@@ -337,6 +340,36 @@ STATUS_MESSAGES = {
 }
 
 
+def snap():
+    """يفتح الخريطة ويرسل لقطة عليها شبكة إحداثيات (كل 100 بكسل) لمعايرة مواقع الأقسام لفعالية جديدة."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, proxy=PROXY, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        page = make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
+        result = open_map(page)
+        if result != "ok":
+            tg("sendMessage", {"text": STATUS_MESSAGES[result]})
+            send_diagnosis(page)
+            browser.close()
+            return 1
+        img = take_screenshot(page)
+        browser.close()
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=16)
+    except TypeError:
+        font = ImageFont.load_default()
+    for v in range(0, 1400, 100):
+        draw.line([(v, 0), (v, 1400)], fill=(255, 220, 0), width=1)
+        draw.line([(0, v), (1400, v)], fill=(255, 220, 0), width=1)
+        for w in range(0, 1400, 100):
+            draw.text((v + 2, w + 2), f"{v},{w}", fill=(255, 255, 0), font=font)
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    print("أرسلت لقطة المعايرة")
+    return 0 if tg("sendPhoto", {"caption": "📐 لقطة معايرة بشبكة كل 100 بكسل: " + EVENT_URL}, {"photo": ("snap.png", out.getvalue())}) else 1
+
+
 # ======================================================================
 # 6) الحلقة الرئيسية
 # ======================================================================
@@ -349,6 +382,8 @@ def run():
     detector = Detector(names, positions)
     if (HERE / "selftest.txt").exists():            # وضع التجربة: بأي وقت ولمدة قصيرة
         end = time.time() + TEST_MINUTES * 60
+    elif os.environ.get("ANYTIME"):                 # تشغيل تجريبي بأي وقت (بدون ساعات المراقبة)
+        end = time.time() + RUN_MINUTES * 60
     else:
         limit = window_end()
         if limit is None:
@@ -358,7 +393,7 @@ def run():
     status, fails, last_open, code = None, 0, 0.0, 0
     started_up = False
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        browser = p.chromium.launch(headless=True, proxy=PROXY, args=["--no-sandbox", "--disable-dev-shm-usage"])
         page = make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
         while time.time() < end:
             started = time.time()
@@ -403,6 +438,8 @@ def run():
 
 
 if __name__ == "__main__":
+    if "--snap" in sys.argv:
+        sys.exit(snap())
     if "--test" in sys.argv:
         print("تم" if tg("sendMessage", {"text": "✅ تجربة تنبيه webook-seat-monitor"}) else "فشل")
     else:
