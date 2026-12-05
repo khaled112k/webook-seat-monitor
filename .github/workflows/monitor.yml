@@ -1,45 +1,39 @@
-name: Monitor Seat Map
+name: monitor
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "0 */6 * * *"   # احتياطي: يبدأ تشغيل جديد كل 6 ساعات لو توقف
   workflow_dispatch:
 
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
+  actions: write
 
 jobs:
-  check-map:
+  watch:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          playwright install chromium
-          playwright install-deps chromium
-
-      - name: Run monitor script
+          python-version: "3.12"
+      - run: pip install -r requirements.txt && playwright install --with-deps chromium
+      - name: Tests
+        run: python -m unittest discover -s tests
+      - name: Monitor (screenshot every 5s, refresh every 10 min)
+        run: python webook_monitor.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          WEBOOK_EMAIL: ${{ secrets.WEBOOK_EMAIL }}
-          WEBOOK_PASSWORD: ${{ secrets.WEBOOK_PASSWORD }}
-        run: python webook_monitor.py
-
-      - name: Save updated reference image if changed
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git status --porcelain | grep -q "last_map.png"; then
-            git add last_map.png
-            git commit -m "Update reference map image"
-            git push
-          fi
+          WEBOOK_STATE: ${{ secrets.WEBOOK_STATE }}
+          RUN_MINUTES: "345"
+      - name: Start next run (only after a full successful run)
+        if: success()
+        run: gh workflow run monitor.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
