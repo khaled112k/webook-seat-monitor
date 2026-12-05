@@ -267,6 +267,26 @@ def take_screenshot(page):
     return Image.open(io.BytesIO(page.screenshot(scale="css"))).convert("RGB")
 
 
+def startup_check(img, positions, names):
+    """تجربة عند التشغيل: صورة بإطارات على الأقسام المراقبة. وإن وُجد selftest.txt يرسل تنبيهًا تجريبيًا لقسم واحد."""
+    tg("sendPhoto", {"caption": "🧪 مواقع الأقسام المراقبة: " + ", ".join(names)},
+       {"photo": ("check.png", make_alert_image(img, positions, names))})
+    f = HERE / "selftest.txt"
+    if not f.exists():
+        return
+    n = normalize(f.read_text(encoding="utf-8").split(",")[0])
+    if n not in names:
+        return
+    fake = img.copy()
+    ImageDraw.Draw(fake).rectangle(box_of(positions[n]), fill=(30, 200, 90))   # نلوّن القسم أخضر
+    d = Detector(names, positions)
+    d.update(img)
+    d.update(fake)
+    hits = d.update(fake)
+    if hits:
+        send_alert(hits, fake, positions)
+
+
 def send_diagnosis(page):
     """عند فشل الفتح: يرسل لقطة + عنوان الصفحة ونصها، لنعرف ماذا ترى GitHub فعلًا."""
     try:
@@ -305,6 +325,7 @@ def run():
     detector = Detector(names, positions)
     end = time.time() + RUN_MINUTES * 60
     status, fails, last_open, code = None, 0, 0.0, 0
+    started_up = False
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         page = make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
@@ -327,6 +348,9 @@ def run():
                     if result != "ok":
                         continue
                 img = take_screenshot(page)
+                if not started_up:
+                    started_up = True
+                    startup_check(img, positions, names)
                 changed = detector.update(img)
                 if changed:
                     send_alert(changed, img, positions)
