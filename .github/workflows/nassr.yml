@@ -34,6 +34,17 @@ jobs:
       - run: pip install -r requirements.txt && playwright install --with-deps chromium
       - name: Tests
         run: python -m unittest discover -s tests
+      - name: Proxy check
+        continue-on-error: true
+        run: |
+          echo "IP بدون بروكسي:"; curl -sS -m 15 https://api.ipify.org; echo
+          echo "IP عبر البروكسي:"; curl -sS -m 25 -x "$PROXY_SERVER" --proxy-user "$PROXY_USERNAME:$PROXY_PASSWORD" https://api.ipify.org; echo
+          echo "ويبوك عبر البروكسي (رمز HTTP):"; curl -sS -m 25 -o /dev/null -w "%{http_code}\n" -x "$PROXY_SERVER" --proxy-user "$PROXY_USERNAME:$PROXY_PASSWORD" "$EVENT_URL"
+        env:
+          EVENT_URL: https://webook.com/ar/SA/RUH/sports-event/events/rsl-26-27-nassr-vs-al-hilal-m7g1a8l6z5/book
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
       - name: Run
         run: |
           if [ "${{ inputs.mode }}" = "snap" ]; then python webook_monitor.py --snap; else python webook_monitor.py; fi
