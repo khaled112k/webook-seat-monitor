@@ -346,7 +346,13 @@ def snap():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, proxy=PROXY, args=["--no-sandbox", "--disable-dev-shm-usage"])
         page = make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
-        result = open_map(page)
+        try:
+            result = open_map(page)
+        except Exception as e:   # مثلًا انقطاع الاتصال أو البروكسي لا يرد
+            print("تعذر فتح الصفحة:", type(e).__name__, str(e).splitlines()[0][:200])
+            tg("sendMessage", {"text": "⚠️ تعذر فتح الصفحة (" + type(e).__name__ + "): " + str(e).splitlines()[0][:200]})
+            browser.close()
+            return 1
         if result != "ok":
             tg("sendMessage", {"text": STATUS_MESSAGES[result]})
             send_diagnosis(page)
