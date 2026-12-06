@@ -213,7 +213,7 @@ def send_alert(changed, img, positions):
         title = f"⛔ رجعت أقسام غير متاحة ({EVENT_NAME})"
     else:
         title = f"🔔 تغيّر في خريطة {EVENT_NAME}"
-    text = f"{title}\n\n📍 الأقسام: " + "، ".join(n for n, _ in changed) + f"\n\n🔗 رابط الفعالية:\n{EVENT_URL}"
+    text = f"{title}\n\n📍 الفئات: " + "، ".join(n for n, _ in changed) + f"\n\n🔗 رابط المباراة:\n{EVENT_URL}"
     print(time.strftime("%H:%M:%S"), text.replace("\n", " | "))
     photo = make_alert_image(img, positions, [n for n, _ in changed])
     tg("sendPhoto", {"caption": text}, {"photo": ("alert.png", photo)}) or tg("sendMessage", {"text": text})
