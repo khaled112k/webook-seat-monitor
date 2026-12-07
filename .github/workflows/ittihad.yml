@@ -1,9 +1,11 @@
 name: ittihad
 
-# مراقبة مربعات الاتحاد في ديربي جدة (الاتحاد × الأهلي - 11 ديسمبر).
-# الأقسام المراقبة في sections_ittihad.txt (أضف أو احذف أرقام مفصولة بفاصلة).
-# mode=watch: يراقب (لقطة كل 5 ثواني، تحديث الصفحة كل ~10 دقائق) ويعيد تشغيل نفسه تلقائياً حتى يوم المباراة
-# mode=snap : يرسل لقطة معايرة بشبكة إحداثيات
+# مراقبة مربعات الاتحاد في ديربي جدة (11 ديسمبر) على سيرفرات GitHub.
+# الأقسام: sections_ittihad.txt (أرقام مفصولة بفاصلة).
+# watch: لقطة كل 5 ثواني وتحديث كل ~10 دقائق. التشغيل الواحد 4.5-5.3 ساعة (عشوائي)
+#        ويبدأ التشغيل التالي تلقائيًا قبل نهايته بدقائق حتى موعد المباراة.
+# snap : صورة معايرة بإطار أحمر على الأقسام المراقبة.
+# أي خطوة تفشل ترسل صورة للشاشة على تيليجرام (راجع ittihad_monitor.py).
 on:
   workflow_dispatch:
     inputs:
@@ -12,10 +14,6 @@ on:
         type: choice
         options: [watch, snap]
         default: watch
-
-concurrency:
-  group: ittihad
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -33,7 +31,7 @@ jobs:
       - run: pip install -r requirements.txt && playwright install --with-deps chromium
       - name: Run
         run: |
-          if [ "${{ inputs.mode }}" = "snap" ]; then python webook_monitor.py --snap; else python webook_monitor.py; fi
+          if [ "${{ inputs.mode }}" = "snap" ]; then python ittihad_monitor.py --snap; else python ittihad_monitor.py; fi
         env:
           PYTHONUNBUFFERED: "1"
           EVENT_URL: https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book
@@ -41,17 +39,25 @@ jobs:
           TEAM: الاتحاد
           SECTIONS_FILE: sections_ittihad.txt
           POSITIONS_FILE: sections_ittihad.json
-          ANYTIME: "1"
-          RUN_MINUTES: "345"
+          RUN_MIN_MINUTES: "270"
+          RUN_MAX_MINUTES: "320"
+          OVERLAP_MINUTES: "8"
+          STOP_AT: "2026-12-11T21:00:00+03:00"
           PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
           PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
           PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WEBOOK_STATE: ${{ secrets.WEBOOK_STATE }}
-      - name: Start next run (until match day)
-        if: success() && inputs.mode == 'watch'
-        run: |
-          if [ "$(TZ=Asia/Riyadh date +%Y%m%d%H)" -lt 2026121120 ]; then gh workflow run ittihad.yml -f mode=watch; else echo "انتهت فترة المراقبة (موعد المباراة)"; fi
-        env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - name: Notify failure
+        if: failure()
+        run: |
+          curl -s -m 20 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠️ فشل تشغيل ittihad على GitHub (قبل أو أثناء السكربت): ${RUN_URL}" > /dev/null
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
