@@ -1,0 +1,57 @@
+name: ittihad
+
+# مراقبة مربعات الاتحاد في ديربي جدة (الاتحاد × الأهلي - 11 ديسمبر).
+# الأقسام المراقبة في sections_ittihad.txt (أضف أو احذف أرقام مفصولة بفاصلة).
+# mode=watch: يراقب (لقطة كل 5 ثواني، تحديث الصفحة كل ~10 دقائق) ويعيد تشغيل نفسه تلقائياً حتى يوم المباراة
+# mode=snap : يرسل لقطة معايرة بشبكة إحداثيات
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "watch = مراقبة، snap = لقطة معايرة"
+        type: choice
+        options: [watch, snap]
+        default: watch
+
+concurrency:
+  group: ittihad
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt && playwright install --with-deps chromium
+      - name: Run
+        run: |
+          if [ "${{ inputs.mode }}" = "snap" ]; then python webook_monitor.py --snap; else python webook_monitor.py; fi
+        env:
+          PYTHONUNBUFFERED: "1"
+          EVENT_URL: https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book
+          EVENT_NAME: الاتحاد والأهلي
+          TEAM: الاتحاد
+          SECTIONS_FILE: sections_ittihad.txt
+          POSITIONS_FILE: sections_ittihad.json
+          ANYTIME: "1"
+          RUN_MINUTES: "345"
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEBOOK_STATE: ${{ secrets.WEBOOK_STATE }}
+      - name: Start next run (until match day)
+        if: success() && inputs.mode == 'watch'
+        run: |
+          if [ "$(TZ=Asia/Riyadh date +%Y%m%d%H)" -lt 2026121120 ]; then gh workflow run ittihad.yml -f mode=watch; else echo "انتهت فترة المراقبة (موعد المباراة)"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
