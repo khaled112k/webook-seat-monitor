@@ -175,7 +175,7 @@ def map_box(page):
         return None
 
 
-def step4_frame(page, timeout=45):
+def step4_frame(page, timeout=120):
     end = time.time() + timeout
     while time.time() < end:
         b = map_box(page)
@@ -195,7 +195,7 @@ def frame_std(img, box):
     return ImageStat.Stat(img.crop((x0, y0, x1, y1)).convert("L")).stddev[0]
 
 
-def step5_render(page, box, timeout=40):
+def step5_render(page, box, timeout=90):
     """ينتظر رسم الخريطة داخل الإطار. يرجّع (الصورة، الإطار) أو None."""
     end = time.time() + timeout
     while time.time() < end:
