@@ -14,6 +14,10 @@ on:
         type: choice
         options: [watch, snap]
         default: watch
+      notified:
+        description: "أقسام تم التنبيه عنها (تُمرَّر تلقائيًا بين التشغيلات، اتركه فاضي)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
           if [ "${{ inputs.mode }}" = "snap" ]; then python ittihad_monitor.py --snap; else python ittihad_monitor.py; fi
         env:
           PYTHONUNBUFFERED: "1"
+          NOTIFIED: ${{ inputs.notified }}
 
 
 
