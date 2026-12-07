@@ -34,15 +34,15 @@ jobs:
           if [ "${{ inputs.mode }}" = "snap" ]; then python ittihad_monitor.py --snap; else python ittihad_monitor.py; fi
         env:
           PYTHONUNBUFFERED: "1"
-          EVENT_URL: https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book
-          EVENT_NAME: الاتحاد والأهلي
-          TEAM: الاتحاد
-          SECTIONS_FILE: sections_ittihad.txt
+
+
+
+
           POSITIONS_FILE: sections_ittihad.json
           RUN_MIN_MINUTES: "270"
           RUN_MAX_MINUTES: "320"
           OVERLAP_MINUTES: "8"
-          STOP_AT: "2026-12-11T21:00:00+03:00"
+
           PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
           PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
           PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
