@@ -25,7 +25,28 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageStat
 
-import webook_monitor as wm
+def load_settings():
+    """يقرأ settings.txt ويضعها كقيم افتراضية للمتغيرات (متغيرات البيئة الصريحة تتقدم عليها)."""
+    f = Path(__file__).resolve().parent / "settings.txt"
+    keys = {"المباراة": "EVENT_URL", "الاسم": "EVENT_NAME", "الفريق": "TEAM", "الأقسام": "WATCH", "النهاية": "STOP_AT"}
+    if not f.exists():
+        return
+    for line in f.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = (x.strip() for x in line.split("=", 1))
+        name = keys.get(k)
+        if not name:
+            raise SystemExit("settings.txt: اسم غير معروف «%s» (المسموح: %s)" % (k, "، ".join(keys)))
+        if name == "STOP_AT" and v:
+            v = v.replace(" ", "T") + ("" if re.search(r"[+-]\d\d:\d\d$|Z$", v) else ":00+03:00" if v.count(":") == 1 else "+03:00")
+        if name == "WATCH" or v:
+            os.environ.setdefault(name, v)
+
+
+load_settings()
+import webook_monitor as wm  # noqa: E402  (يقرأ TEAM وغيره من البيئة عند الاستيراد)
 
 # ======================================================================
 # 1) الإعدادات
