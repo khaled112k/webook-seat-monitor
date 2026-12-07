@@ -70,6 +70,9 @@ RIYADH = timezone(timedelta(hours=3))
 MAP_W = 700            # عرض إطار الخريطة وقت أخذ المواقع
 MIN_STD = 8            # أقل تباين لاعتبار الخريطة مرسومة (الرمادي الفاضي = 0)
 FAIL_PHOTO_GAP = 20 * 60   # لا نكرر صورة نفس الخطوة أكثر من مرة كل 20 دقيقة
+REARM_MINUTES = float(os.environ.get("REARM_MINUTES") or 30)   # تنبيه جديد لنفس القسم فقط بعد أن يبقى رماديًا هذه المدة
+NOTIFIED = {x.strip() for x in (os.environ.get("NOTIFIED") or "").split(",") if x.strip()}   # أقسام تم التنبيه عنها (تنتقل للتشغيل التالي)
+GREY_SINCE = {}
 
 STEPS = {1: "فتح صفحة الحجز", 2: "إغلاق نوافذ الكوكيز", 3: "اختيار الفريق", 4: "ظهور إطار الخريطة",
          5: "رسم الخريطة", 6: "تحديد أماكن الأقسام", 7: "المراقبة"}
@@ -300,7 +303,7 @@ def trigger_next():
         print("لا تشغيل جديد: اقترب موعد المباراة")
         return
     try:
-        r = subprocess.run(["gh", "workflow", "run", "ittihad.yml", "-f", "mode=watch"], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["gh", "workflow", "run", "ittihad.yml", "-f", "mode=watch", "-f", "notified=" + ",".join(sorted(NOTIFIED))], capture_output=True, text=True, timeout=60)
         print("بدء التشغيل التالي:", r.returncode, (r.stdout + r.stderr).strip()[:200])
         if r.returncode:
             wm.tg("sendMessage", {"text": "⚠️ تعذر بدء التشغيل التالي تلقائيًا: " + (r.stdout + r.stderr).strip()[:300]})
@@ -321,6 +324,26 @@ def send_drop_alert(names_dropped, img, positions):
     print(time.strftime("%H:%M:%S"), text.replace("\n", " | "))
     photo = wm.make_alert_image(img, positions, names_dropped)
     wm.tg("sendPhoto", {"caption": text}, {"photo": ("alert.png", photo)}) or wm.tg("sendMessage", {"text": text})
+
+
+def dedupe(changed, img, positions):
+    """لا يكرر التنبيه: القسم المنبَّه عنه يُتجاهل حتى يبقى رماديًا REARM_MINUTES ثم يتلوّن من جديد."""
+    now = time.time()
+    for n in positions:
+        if wm.is_colored(img, positions[n]):
+            GREY_SINCE.pop(n, None)
+        elif now - GREY_SINCE.setdefault(n, now) >= REARM_MINUTES * 60:
+            NOTIFIED.discard(n)
+    out = []
+    for n, k in changed:
+        if k != "نزلت تذاكر":
+            print("تغيّر بدون تنبيه:", n, k)
+        elif n in NOTIFIED:
+            print("تنبيه مكرر تم تجاهله:", n)
+        else:
+            NOTIFIED.add(n)
+            out.append((n, k))
+    return out
 
 
 def send_changes(changed, img, positions):
@@ -385,6 +408,7 @@ def run():
                     announced = True
                     now = [(n, "نزلت تذاكر") for n in names if wm.is_colored(img, positions[n])]
                     changed = now + [c for c in changed if c[0] not in {n for n, _ in now}]
+                changed = dedupe(changed, img, positions)
                 if changed:
                     send_changes(changed, img, positions)
             except Exception as e:
