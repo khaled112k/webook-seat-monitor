@@ -101,9 +101,10 @@ def apply_frame_offset(positions, offset):
     """يحوّل المواقع النسبية إلى مواقع على الشاشة حسب مكان إطار الخريطة (يعدّل القاموس نفسه)."""
     if not RELATIVE or offset is None:
         return
-    ox, oy = offset
+    ox, oy = offset[0], offset[1]
+    k = offset[2] if len(offset) > 2 else 1.0
     for n, (x, y) in REL_POSITIONS.items():
-        positions[n] = (int(x + ox), int(y + oy))
+        positions[n] = (int(ox + x * k), int(oy + y * k))
 
 
 def watched_sections(positions):
@@ -315,13 +316,29 @@ def choose_team(page):
         return False
 
 
+MAP_W = 700   # عرض إطار الخريطة وقت أخذ المواقع (المواقع تتكبّر/تصغر لو اختلف العرض)
+
+
 def map_frame_offset(page):
-    """زاوية إطار الخريطة على الشاشة (x, y) أو None."""
+    """زاوية إطار الخريطة الظاهر (الأكبر) على الشاشة (x, y, scale) أو None.
+    في الصفحة إطارات seatcloud مخفية بحجم 0، فنختار الأكبر مساحة."""
     try:
-        b = page.locator('iframe[src*="seatcloud"]').first.bounding_box(timeout=5000)
-        return (b["x"], b["y"]) if b else None
+        b = page.evaluate("""() => {
+            let best = null;
+            for (const f of document.querySelectorAll('iframe')) {
+                if (!(f.src || '').includes('seatcloud')) continue;
+                const r = f.getBoundingClientRect();
+                if (r.width * r.height > 0 && (!best || r.width * r.height > best.w * best.h))
+                    best = {x: r.x, y: r.y, w: r.width, h: r.height};
+            }
+            return best;
+        }""")
     except Exception:
         return None
+    if not b:
+        return None
+    print("إطار الخريطة: x=%d y=%d عرض=%d ارتفاع=%d" % (b["x"], b["y"], b["w"], b["h"]))
+    return (b["x"], b["y"], b["w"] / MAP_W)
 
 
 def find_map_frame(page, timeout=40):
