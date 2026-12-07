@@ -319,7 +319,7 @@ def launch(p):
 
 def send_drop_alert(names_dropped, img, positions):
     """تنبيه طرح تذاكر: اسم المباراة، جملة الطرح، الأقسام، ثم رابط المباراة (مع صورة الخريطة)."""
-    text = "🎟 %s\n✅ تم طرح دفعة لجماهير %s\n\n📍 الفئات: %s\n\n🔗 رابط المباراة:\n%s" % (
+    text = "🎟 %s\n✅ تم طرح دفعة لجماهير %s\n\n📍 المربعات المطروحة: %s\n\n🔗 رابط المباراة:\n%s" % (
         wm.EVENT_NAME, wm.TEAM or "الاتحاد", "، ".join(names_dropped), EVENT_URL)
     print(time.strftime("%H:%M:%S"), text.replace("\n", " | "))
     photo = wm.make_alert_image(img, positions, names_dropped)
