@@ -17,6 +17,7 @@
 import io
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -43,6 +44,11 @@ PROXY = {"server": os.environ["PROXY_SERVER"],                                  
 
 SHOT_EVERY = float(os.environ.get("SHOT_EVERY") or 5)                 # ثواني بين اللقطات
 REFRESH_EVERY = float(os.environ.get("REFRESH_MINUTES") or 10) * 60   # تحديث الصفحة (مدة الحجز 10 دقائق)
+
+
+def next_refresh_gap():
+    """مدة عشوائية قريبة من 10 دقائق (من 90% إلى 100% منها) حتى لا يتجاوز الحجز مهلته."""
+    return REFRESH_EVERY * random.uniform(0.9, 1.0)
 RUN_MINUTES = float(os.environ.get("RUN_MINUTES") or 345)             # مدة تشغيل واحدة قبل الخروج
 
 RIYADH = timezone(timedelta(hours=3))
@@ -315,7 +321,7 @@ def startup_check(img, positions, names):
 
 
 def send_diagnosis(page):
-    """عند فشل الفتح: يرسل لقطة + عنوان الصفحة ونصها، لنعرف ماذا ترى GitHub فعلًا."""
+    """عند فشل الفتح: رسالة نصية فقط (عنوان الصفحة ونصها) بدون لقطات. اللقطات تُرسل فقط عند طرح تذاكر."""
     try:
         title = page.title()
     except Exception:
@@ -325,9 +331,7 @@ def send_diagnosis(page):
     except Exception:
         text = ""
     try:
-        png = page.screenshot(scale="css")
-        caption = ("تشخيص: العنوان=%s | الرابط=%s | النص=%s" % (title, page.url, text))[:1000]
-        tg("sendPhoto", {"caption": caption}, {"photo": ("diag.png", png)})
+        tg("sendMessage", {"text": ("تشخيص: العنوان=%s | الرابط=%s | النص=%s" % (title, page.url, text))[:1000]})
     except Exception as e:
         print("تعذر إرسال التشخيص:", type(e).__name__)
 
@@ -397,6 +401,7 @@ def run():
             return 0
         end = min(time.time() + RUN_MINUTES * 60, limit)
     status, fails, last_open, code = None, 0, 0.0, 0
+    gap = next_refresh_gap()
     started_up = False
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, proxy=PROXY, args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -404,9 +409,10 @@ def run():
         while time.time() < end:
             started = time.time()
             try:
-                if started - last_open >= REFRESH_EVERY:      # تحديث كل 10 دقائق
+                if started - last_open >= gap:      # تحديث كل ~10 دقائق (عشوائي)
                     result = open_map(page)
-                    last_open = time.time() if result == "ok" else time.time() - REFRESH_EVERY + 60
+                    gap = next_refresh_gap()
+                    last_open = time.time() if result == "ok" else time.time() - gap + 60
                     if result != status:
                         tg("sendMessage", {"text": STATUS_MESSAGES[result]})
                         if result != "ok":
