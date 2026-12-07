@@ -88,3 +88,24 @@ class Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IttihadTests(unittest.TestCase):
+    def test_relative_positions(self):
+        from pathlib import Path
+        old = m.POSITIONS_FILE
+        try:
+            m.POSITIONS_FILE = Path(m.HERE / "sections_ittihad.json")
+            pos = m.load_positions()
+            self.assertTrue(m.RELATIVE)
+            self.assertEqual(pos["322"], (395, 59))
+            m.apply_frame_offset(pos, (560, 214))
+            self.assertEqual(pos["322"], (955, 273))
+            det = m.Detector(["322"], pos)
+            img = Image.new("RGB", (1400, 1400), (45, 45, 45))
+            on = img.copy()
+            ImageDraw.Draw(on).rectangle((935, 258, 975, 288), fill=(160, 40, 90))
+            self.assertEqual([det.update(f) for f in (img, on, on)], [[], [], [("322", "نزلت تذاكر")]])
+        finally:
+            m.POSITIONS_FILE = old
+            m.load_positions()
