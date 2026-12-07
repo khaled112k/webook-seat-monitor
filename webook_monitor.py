@@ -82,9 +82,28 @@ def normalize(name):
     return f"S{int(m.group(1)):02d}" if m else name
 
 
+RELATIVE = False   # True لو المواقع محسوبة من زاوية إطار الخريطة (sections_ittihad.json)
+REL_POSITIONS = {}
+
+
 def load_positions():
+    """يقرأ المواقع. لو الملف فيه "_relative_to_map_frame" فالمواقع نسبية لإطار الخريطة،
+    وتتحوّل لمواقع على الشاشة بعد فتح الخريطة (apply_frame_offset)."""
+    global RELATIVE, REL_POSITIONS
     data = json.loads(POSITIONS_FILE.read_text(encoding="utf-8"))
-    return {normalize(k): tuple(v) for k, v in data.items()}
+    RELATIVE = bool(data.pop("_relative_to_map_frame", False))
+    pos = {normalize(k): tuple(v) for k, v in data.items() if not k.startswith("_")}
+    REL_POSITIONS = dict(pos)
+    return pos
+
+
+def apply_frame_offset(positions, offset):
+    """يحوّل المواقع النسبية إلى مواقع على الشاشة حسب مكان إطار الخريطة (يعدّل القاموس نفسه)."""
+    if not RELATIVE or offset is None:
+        return
+    ox, oy = offset
+    for n, (x, y) in REL_POSITIONS.items():
+        positions[n] = (int(x + ox), int(y + oy))
 
 
 def watched_sections(positions):
@@ -269,6 +288,42 @@ def dismiss_popups(page):
                 pass
 
 
+TEAM = os.environ.get("TEAM", "")   # مثال: الاتحاد. لو ظهرت صفحة "أي فريق ستشجع؟" يختاره (الاختيار نهائي في ويبوك)
+
+
+def choose_team(page):
+    """لو الحساب ما اختار فريق لهذه المباراة: يختار TEAM ويوافق ويكمل. يرجّع True لو اختار."""
+    if not TEAM:
+        return False
+    try:
+        if "أي فريق ستشجع" not in page.locator("body").inner_text(timeout=3000):
+            return False
+        page.get_by_text(TEAM, exact=True).first.click(timeout=5000)
+        page.wait_for_timeout(800)
+        box = page.get_by_role("checkbox").first
+        try:
+            box.check(timeout=3000)
+        except Exception:
+            page.get_by_text("أوافق على", exact=False).first.click(timeout=3000)
+        page.wait_for_timeout(500)
+        page.get_by_text("اختر التذاكر", exact=True).last.click(timeout=5000)
+        page.wait_for_timeout(5000)
+        print("اخترت الفريق:", TEAM)
+        return True
+    except Exception as e:
+        print("تعذر اختيار الفريق:", type(e).__name__)
+        return False
+
+
+def map_frame_offset(page):
+    """زاوية إطار الخريطة على الشاشة (x, y) أو None."""
+    try:
+        b = page.locator('iframe[src*="seatcloud"]').first.bounding_box(timeout=5000)
+        return (b["x"], b["y"]) if b else None
+    except Exception:
+        return None
+
+
 def find_map_frame(page, timeout=40):
     end = time.time() + timeout
     while time.time() < end:
@@ -284,6 +339,7 @@ def open_map(page, settle_ms=8000):
     page.goto(EVENT_URL, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(5000)
     dismiss_popups(page)
+    choose_team(page)
     frame = find_map_frame(page)
     if not frame:
         try:
@@ -363,8 +419,13 @@ def snap():
             browser.close()
             return 1
         img = take_screenshot(page)
+        off = map_frame_offset(page)
         browser.close()
+    positions = load_positions()
+    apply_frame_offset(positions, off)
     draw = ImageDraw.Draw(img)
+    for n in watched_sections(positions):   # إطار أحمر على الأقسام المراقبة للتأكد من مواقعها
+        draw.rectangle(box_of(positions[n]), outline=(255, 40, 40), width=3)
     try:
         font = ImageFont.load_default(size=16)
     except TypeError:
@@ -411,6 +472,16 @@ def run():
             try:
                 if started - last_open >= gap:      # تحديث كل ~10 دقائق (عشوائي)
                     result = open_map(page)
+                    if result == "ok" and RELATIVE:
+                        off = map_frame_offset(page)
+                        if off is None:
+                            result = "blocked"
+                        else:
+                            before = dict(positions)
+                            apply_frame_offset(positions, off)
+                            if positions != before:   # الإطار تحرّك: نبدأ مرجعًا جديدًا
+                                print("مكان إطار الخريطة:", off)
+                                detector.base = None
                     gap = next_refresh_gap()
                     last_open = time.time() if result == "ok" else time.time() - gap + 60
                     if result != status:
