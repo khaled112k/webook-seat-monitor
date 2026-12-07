@@ -4,7 +4,7 @@
 # التالية تقرأ التعديل تلقائيًا.
 
 # رابط صفحة الحجز للمباراة (ينتهي بـ /book)
-المباراة = https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book
+المباراة = https://webook.com/ar/sa/riyadh/sports-event/events/rsl-26-27-nassr-vs-al-hilal-m7g1a8l6z5/book
 
 # الاسم الذي يظهر في التنبيه
 الاسم = الاتحاد والأهلي
