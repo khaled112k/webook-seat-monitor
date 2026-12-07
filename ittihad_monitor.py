@@ -314,6 +314,24 @@ def launch(p):
     return browser, wm.make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
 
 
+def send_drop_alert(names_dropped, img, positions):
+    """تنبيه طرح تذاكر: اسم المباراة، جملة الطرح، الأقسام، ثم رابط المباراة (مع صورة الخريطة)."""
+    text = "🎟 %s\n✅ تم طرح دفعة لجماهير %s\n\n📍 الفئات: %s\n\n🔗 رابط المباراة:\n%s" % (
+        wm.EVENT_NAME, wm.TEAM or "الاتحاد", "، ".join(names_dropped), EVENT_URL)
+    print(time.strftime("%H:%M:%S"), text.replace("\n", " | "))
+    photo = wm.make_alert_image(img, positions, names_dropped)
+    wm.tg("sendPhoto", {"caption": text}, {"photo": ("alert.png", photo)}) or wm.tg("sendMessage", {"text": text})
+
+
+def send_changes(changed, img, positions):
+    drops = [n for n, k in changed if k == "نزلت تذاكر"]
+    if drops:
+        send_drop_alert(drops, img, positions)
+    other = [(n, k) for n, k in changed if k != "نزلت تذاكر"]
+    if other:
+        wm.send_alert(other, img, positions)
+
+
 def run():
     from playwright.sync_api import sync_playwright
     rel = load_relative()
@@ -330,7 +348,8 @@ def run():
     print("مدة هذا التشغيل: %.0f دقيقة" % ((end - time.time()) / 60))
     positions, frame_key = {}, None
     detector = wm.Detector(names, positions)
-    ok, last_open, gap, fails, errs = False, 0.0, 0.0, 0, 0
+ok, last_open, gap, fails, errs = False, 0.0, 0.0, 0, 0
+    announced = False
     with sync_playwright() as p:
         browser, page = launch(p)
         while time.time() < end:
@@ -361,9 +380,13 @@ def run():
                         time.sleep(SHOT_EVERY)
                         continue
                 errs = 0
-                changed = detector.update(img)
+changed = detector.update(img)
+                if not announced:                                   # أول لقطة بعد فتح المراقبة: لو القسم ملوّن فتذاكره موجودة الآن
+                    announced = True
+                    now = [(n, "نزلت تذاكر") for n in names if wm.is_colored(img, positions[n])]
+                    changed = now + [c for c in changed if c[0] not in {n for n, _ in now}]
                 if changed:
-                    wm.send_alert(changed, img, positions)
+send_changes(changed, img, positions)
             except Exception as e:
                 errs += 1
                 ok = False
