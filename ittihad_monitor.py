@@ -52,7 +52,7 @@ import webook_monitor as wm  # noqa: E402  (يقرأ TEAM وغيره من الب
 # 1) الإعدادات
 # ======================================================================
 HERE = Path(__file__).resolve().parent
-EVENT_URL = os.environ.get("EVENT_URL") or "https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book"
+EVENT_URL = os.environ.get("https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book")
 SECTIONS_FILE = HERE / (os.environ.get("SECTIONS_FILE") or "sections_ittihad.txt")
 POSITIONS_FILE = HERE / (os.environ.get("POSITIONS_FILE") or "sections_ittihad.json")
 wm.EVENT_URL = EVENT_URL
