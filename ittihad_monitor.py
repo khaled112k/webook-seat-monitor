@@ -22,8 +22,10 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PIL import Image, ImageDraw, ImageStat
+
 
 def load_settings():
     """يقرأ settings.txt ويضعها كقيم افتراضية للمتغيرات (متغيرات البيئة الصريحة تتقدم عليها)."""
@@ -49,10 +51,10 @@ load_settings()
 import webook_monitor as wm  # noqa: E402  (يقرأ TEAM وغيره من البيئة عند الاستيراد)
 
 # ======================================================================
-# 1) الإعدادات
+# 1) الإعدادات والبروكسي السكني + 2Captcha Turnstile
 # ======================================================================
 HERE = Path(__file__).resolve().parent
-EVENT_URL = os.environ.get("https://webook.com/ar/sa/jeddah/sports-event/events/rsl-26-27-the-jeddah-derby-ittihad-vs-ahli/book")
+EVENT_URL = os.environ.get("EVENT_URL") or "https://webook.com/ar/sa/riyadh/sports-event/events/rsl-26-27-nassr-vs-al-hilal-m7g1a8l6z5/book"
 SECTIONS_FILE = HERE / (os.environ.get("SECTIONS_FILE") or "sections_ittihad.txt")
 POSITIONS_FILE = HERE / (os.environ.get("POSITIONS_FILE") or "sections_ittihad.json")
 wm.EVENT_URL = EVENT_URL
@@ -74,6 +76,40 @@ REARM_MINUTES = float(os.environ.get("REARM_MINUTES") or 30)   # تنبيه جد
 NOTIFIED = {x.strip() for x in (os.environ.get("NOTIFIED") or "").split(",") if x.strip()}   # أقسام تم التنبيه عنها (تنتقل للتشغيل التالي)
 GREY_SINCE = {}
 
+# إعدادات 2Captcha
+TWOCAPTCHA_API_KEY = os.environ.get("TWOCAPTCHA_API_KEY", "").strip()
+TURNSTILE_RE = re.compile(r"turnstile|cf-turnstile|challenges\.cloudflare\.com/turnstile", re.I)
+CF_BLOCK_RE = re.compile(r"just a moment|attention required|access denied|verify you are human|التحقق من أنك", re.I)
+
+# إعدادات البروكسي السكني (يدعم رابط كامل RESIDENTIAL_PROXY أو المتغيرات المنفصلة)
+def build_proxy():
+    raw = (os.environ.get("RESIDENTIAL_PROXY") or os.environ.get("PROXY_URL") or "").strip()
+    if raw:
+        if "://" not in raw:
+            raw = "http://" + raw
+        u = urlparse(raw)
+        cfg = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
+        if u.username:
+            cfg["username"] = u.username
+        if u.password:
+            cfg["password"] = u.password
+        return cfg
+    server = (os.environ.get("PROXY_SERVER") or "").strip()
+    if server:
+        if "://" not in server:
+            server = "http://" + server
+        cfg = {"server": server}
+        if os.environ.get("PROXY_USER"):
+            cfg["username"] = os.environ.get("PROXY_USER").strip()
+        if os.environ.get("PROXY_PASS"):
+            cfg["password"] = os.environ.get("PROXY_PASS").strip()
+        return cfg
+    return getattr(wm, "PROXY", None)
+
+
+PROXY_CFG = build_proxy()
+wm.PROXY = PROXY_CFG
+
 STEPS = {1: "فتح صفحة الحجز", 2: "إغلاق نوافذ الكوكيز", 3: "اختيار الفريق", 4: "ظهور إطار الخريطة",
          5: "رسم الخريطة", 6: "تحديد أماكن الأقسام", 7: "المراقبة"}
 
@@ -87,6 +123,114 @@ MAP_BOX_JS = """() => {
   }
   return best;
 }"""
+
+TURNSTILE_SITEKEY_JS = """() => {
+  const el = document.querySelector('[data-sitekey], .cf-turnstile, iframe[src*="turnstile"]');
+  if (el) {
+    const k = el.getAttribute('data-sitekey') || new URL(el.src || 'http://x', location.href).searchParams.get('sitekey');
+    if (k) return k;
+  }
+  for (const f of document.querySelectorAll('iframe')) {
+    try {
+      const m = (f.src || '').match(/[?&](?:sitekey|k)=([^&]+)/i);
+      if (m) return decodeURIComponent(m[1]);
+    } catch (_) {}
+  }
+  return null;
+}"""
+
+TURNSTILE_INJECT_JS = """(token) => {
+  let applied = false;
+  for (const inp of document.querySelectorAll('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]')) {
+    inp.value = token;
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+    inp.dispatchEvent(new Event('change', {bubbles: true}));
+    applied = true;
+  }
+  const host = document.querySelector('.cf-turnstile[data-callback], [data-sitekey][data-callback]');
+  const cbName = host && host.getAttribute('data-callback');
+  if (cbName && typeof window[cbName] === 'function') {
+    window[cbName](token);
+    applied = true;
+  }
+  return applied;
+}"""
+
+
+def proxy_for_2captcha():
+    """يحوّل إعداد البروكسي السكني لصيغة 2Captcha ليتطابق الـ IP مع المتصفح."""
+    if not PROXY_CFG or not PROXY_CFG.get("server"):
+        return None
+    u = urlparse(PROXY_CFG["server"])
+    ptype = (u.scheme or "HTTP").upper()
+    if ptype not in ("HTTP", "HTTPS", "SOCKS4", "SOCKS5"):
+        ptype = "HTTP"
+    hostport = f"{u.hostname}:{u.port}" if u.port else (u.hostname or "")
+    if not hostport:
+        return None
+    user, pwd = PROXY_CFG.get("username"), PROXY_CFG.get("password")
+    uri = f"{user}:{pwd}@{hostport}" if (user and pwd) else hostport
+    return {"type": ptype, "uri": uri}
+
+
+def has_turnstile(page):
+    """يتحقق من وجود تحدي Turnstile في الصفحة أو إطاراتها."""
+    try:
+        title = page.title()
+        html = page.content()[:6000]
+    except Exception:
+        title, html = "", ""
+    text = page_text(page, 600)
+    if TURNSTILE_RE.search(title + " " + text + " " + html):
+        return True
+    try:
+        return any("turnstile" in (f.url or "").lower() for f in page.frames)
+    except Exception:
+        return False
+
+
+def solve_turnstile(page):
+    """يحل Cloudflare Turnstile عبر 2Captcha (مع تمرير البروكسي السكني) ويحقن التوكن."""
+    if not TWOCAPTCHA_API_KEY:
+        return False, "مفتاح TWOCAPTCHA_API_KEY غير مضبوط"
+    try:
+        from twocaptcha import TwoCaptcha
+    except ImportError:
+        return False, "مكتبة 2captcha-python غير مثبتة"
+
+    sitekey = None
+    for _ in range(6):
+        try:
+            sitekey = page.evaluate(TURNSTILE_SITEKEY_JS)
+        except Exception:
+            sitekey = None
+        if sitekey:
+            break
+        page.wait_for_timeout(1000)
+
+    if not sitekey:
+        return False, "تعذر العثور على Turnstile sitekey"
+
+    try:
+        kwargs = {"sitekey": sitekey, "url": page.url or EVENT_URL}
+        px = proxy_for_2captcha()
+        if px:
+            kwargs["proxy"] = px
+        res = TwoCaptcha(TWOCAPTCHA_API_KEY).turnstile(**kwargs)
+        token = (res or {}).get("code")
+    except Exception as e:
+        return False, "فشل 2Captcha Turnstile: %s" % str(e).splitlines()[0][:120]
+
+    if not token:
+        return False, "2Captcha لم يُرجع token"
+
+    try:
+        page.evaluate(TURNSTILE_INJECT_JS, token)
+        page.wait_for_timeout(3000)
+    except Exception as e:
+        return False, "تعذر حقن التوكن: %s" % type(e).__name__
+
+    return True, ""
 
 
 # ======================================================================
@@ -145,7 +289,21 @@ def step1_open(page):
     except Exception:
         title = ""
     text = page_text(page, 600)
-    if status in (403, 429) or re.search(r"just a moment|attention required|access denied|verify you are human|التحقق من أنك", title + " " + text, re.I):
+
+    if has_turnstile(page):
+        print(time.strftime("%H:%M:%S"), "تم رصد Turnstile في الخطوة 1، جارٍ الحل...")
+        solved, reason = solve_turnstile(page)
+        if solved:
+            page.wait_for_timeout(2500)
+            try:
+                title = page.title()
+            except Exception:
+                title = ""
+            text = page_text(page, 600)
+        elif status in (403, 429) or CF_BLOCK_RE.search(title + " " + text):
+            return fail(page, 1, "فشل حل Turnstile (%s) — HTTP %s" % (reason, status))
+
+    if status in (403, 429) or CF_BLOCK_RE.search(title + " " + text):
         return fail(page, 1, "ويبوك/Cloudflare منع الصفحة أو طلب فحص أمان (HTTP %s). العنوان: %s" % (status, title[:80]))
     if "تسجيل الدخول أو انشاء حساب" in text:
         return fail(page, 1, "الجلسة انتهت: حدّث السر WEBOOK_STATE بكوكيز جديدة")
@@ -277,8 +435,7 @@ def snap():
     names = watched(rel)
     positions = {}
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, proxy=wm.PROXY, args=["--no-sandbox", "--disable-dev-shm-usage"])
-        page = wm.make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
+        browser, page = launch(p)
         got = open_all(page, rel, names, positions)
         browser.close()
     if not got:
@@ -313,7 +470,7 @@ def trigger_next():
 
 
 def launch(p):
-    browser = p.chromium.launch(headless=True, proxy=wm.PROXY, args=["--no-sandbox", "--disable-dev-shm-usage"])
+    browser = p.chromium.launch(headless=True, proxy=PROXY_CFG, args=["--no-sandbox", "--disable-dev-shm-usage"])
     return browser, wm.make_context(browser, os.environ.get("WEBOOK_STATE", "")).new_page()
 
 
@@ -355,6 +512,19 @@ def send_changes(changed, img, positions):
         wm.send_alert(other, img, positions)
 
 
+def handle_step7_turnstile(page):
+    """يفحص ويحل Turnstile إذا ظهر فجأة أثناء المراقبة في الخطوة 7."""
+    if not has_turnstile(page):
+        return False
+    print(time.strftime("%H:%M:%S"), "تم رصد Turnstile أثناء المراقبة (الخطوة 7)، جارٍ الحل...")
+    solved, reason = solve_turnstile(page)
+    if solved:
+        page.wait_for_timeout(2000)
+        return True
+    warn(page, 7, "ظهر Turnstile أثناء المراقبة وفشل حله: %s" % reason)
+    return False
+
+
 def run():
     from playwright.sync_api import sync_playwright
     rel = load_relative()
@@ -369,6 +539,7 @@ def run():
     next_started = end >= stop     # لو هذا آخر تشغيل ما نبدأ تشغيل جديد
     print("الأقسام المراقبة:", ", ".join(names))
     print("مدة هذا التشغيل: %.0f دقيقة" % ((end - time.time()) / 60))
+    print("البروكسي السكني:", PROXY_CFG["server"] if PROXY_CFG else "غير مفعّل")
     positions, frame_key = {}, None
     detector = wm.Detector(names, positions)
     ok, last_open, gap, fails, errs = False, 0.0, 0.0, 0, 0
@@ -397,8 +568,18 @@ def run():
                         print("إطار الخريطة:", key)
                     img = got[0]
                 else:
-                    img = wm.take_screenshot(page)
+                    if handle_step7_turnstile(page):
+                        img = wm.take_screenshot(page)
+                    else:
+                        img = wm.take_screenshot(page)
                     if frame_std(img, {"x": frame_key[0], "y": frame_key[1], "w": frame_key[2], "h": frame_key[3]}) < MIN_STD:
+                        if handle_step7_turnstile(page):
+                            time.sleep(2)
+                            continue
+                        if CF_BLOCK_RE.search(page_text(page, 400)):
+                            warn(page, 7, "ظهرت صفحة حماية Cloudflare أثناء المراقبة — سيتم إعادة فتح الصفحة")
+                            ok = False
+                            continue
                         print("لقطة فاضية")
                         time.sleep(SHOT_EVERY)
                         continue
