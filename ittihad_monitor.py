@@ -348,7 +348,7 @@ def run():
     print("مدة هذا التشغيل: %.0f دقيقة" % ((end - time.time()) / 60))
     positions, frame_key = {}, None
     detector = wm.Detector(names, positions)
-ok, last_open, gap, fails, errs = False, 0.0, 0.0, 0, 0
+    ok, last_open, gap, fails, errs = False, 0.0, 0.0, 0, 0
     announced = False
     with sync_playwright() as p:
         browser, page = launch(p)
@@ -380,13 +380,13 @@ ok, last_open, gap, fails, errs = False, 0.0, 0.0, 0, 0
                         time.sleep(SHOT_EVERY)
                         continue
                 errs = 0
-changed = detector.update(img)
+                changed = detector.update(img)
                 if not announced:                                   # أول لقطة بعد فتح المراقبة: لو القسم ملوّن فتذاكره موجودة الآن
                     announced = True
                     now = [(n, "نزلت تذاكر") for n in names if wm.is_colored(img, positions[n])]
                     changed = now + [c for c in changed if c[0] not in {n for n, _ in now}]
                 if changed:
-send_changes(changed, img, positions)
+                    send_changes(changed, img, positions)
             except Exception as e:
                 errs += 1
                 ok = False
