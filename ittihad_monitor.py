@@ -51,7 +51,7 @@ load_settings()
 import webook_monitor as wm  # noqa: E402  (يقرأ TEAM وغيره من البيئة عند الاستيراد)
 
 # ======================================================================
-# 1) الإعدادات والبروكسي السكني + 2Captcha Turnstile
+# 1) الإعدادات والبروكسي + 2Captcha Turnstile
 # ======================================================================
 HERE = Path(__file__).resolve().parent
 EVENT_URL = os.environ.get("EVENT_URL") or "https://webook.com/ar/sa/riyadh/sports-event/events/rsl-26-27-nassr-vs-al-hilal-m7g1a8l6z5/book"
@@ -78,7 +78,7 @@ GREY_SINCE = {}
 
 # إعدادات 2Captcha
 TWOCAPTCHA_API_KEY = os.environ.get("TWOCAPTCHA_API_KEY", "").strip()
-TURNSTILE_RE = re.compile(r"turnstile|cf-turnstile|challenges\.cloudflare\.com/turnstile", re.I)
+TURNSTILE_RE = re.compile(r"turnstile|cf-turnstile|challenges\.cloudflare\.com/turnstile|فحص أمني سريع", re.I)
 CF_BLOCK_RE = re.compile(r"just a moment|attention required|access denied|verify you are human|التحقق من أنك", re.I)
 
 
@@ -165,20 +165,59 @@ def proxy_for_2captcha():
     return {"type": ptype, "uri": uri}
 
 
+def all_frames(page):
+    """يرجّع الصفحة الرئيسية متبوعة بجميع الإطارات الفرعية دون تكرار."""
+    out = []
+    for f in [page.main_frame] + list(page.frames):
+        if f not in out:
+            out.append(f)
+    return out
+
+
 def has_turnstile(page):
-    """يتحقق من وجود تحدي Turnstile في الصفحة أو إطاراتها."""
+    """يتحقق من وجود تحدي Turnstile في الصفحة أو نوافذها أو إطاراتها الفرعية."""
     try:
         title = page.title()
-        html = page.content()[:6000]
+        html = page.content()[:8000]
     except Exception:
         title, html = "", ""
-    text = page_text(page, 600)
+    text = page_text(page, 800)
     if TURNSTILE_RE.search(title + " " + text + " " + html):
         return True
-    try:
-        return any("turnstile" in (f.url or "").lower() for f in page.frames)
-    except Exception:
-        return False
+    for fr in all_frames(page):
+        try:
+            if "turnstile" in (fr.url or "").lower():
+                return True
+            f_html = fr.content()[:4000]
+            if TURNSTILE_RE.search(f_html):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def find_turnstile_sitekey(page):
+    """يبحث عن sitekey الخاص بـ Turnstile عبر جميع الإطارات."""
+    for fr in all_frames(page):
+        try:
+            k = fr.evaluate(TURNSTILE_SITEKEY_JS)
+            if k:
+                return k
+        except Exception:
+            continue
+    return None
+
+
+def inject_turnstile_token(page, token):
+    """يحقن توكن Turnstile في الصفحة الرئيسية والإطارات الفرعية."""
+    applied = False
+    for fr in all_frames(page):
+        try:
+            if fr.evaluate(TURNSTILE_INJECT_JS, token):
+                applied = True
+        except Exception:
+            continue
+    return applied
 
 
 def solve_turnstile(page):
@@ -192,10 +231,7 @@ def solve_turnstile(page):
 
     sitekey = None
     for _ in range(6):
-        try:
-            sitekey = page.evaluate(TURNSTILE_SITEKEY_JS)
-        except Exception:
-            sitekey = None
+        sitekey = find_turnstile_sitekey(page)
         if sitekey:
             break
         page.wait_for_timeout(1000)
@@ -217,7 +253,8 @@ def solve_turnstile(page):
         return False, "2Captcha لم يُرجع token"
 
     try:
-        page.evaluate(TURNSTILE_INJECT_JS, token)
+        inject_turnstile_token(page, token)
+        wm.dismiss_popups(page)
         page.wait_for_timeout(3000)
     except Exception as e:
         return False, "تعذر حقن التوكن: %s" % type(e).__name__
@@ -330,10 +367,20 @@ def map_box(page):
 
 def step4_frame(page, timeout=120):
     end = time.time() + timeout
+    tried_turnstile = False
     while time.time() < end:
         b = map_box(page)
         if b and b["w"] >= 300 and b["h"] >= 200:
             return b
+        if not tried_turnstile and has_turnstile(page):
+            tried_turnstile = True
+            print(time.strftime("%H:%M:%S"), "تم رصد Turnstile في الخطوة 4، جارٍ الحل...")
+            solved, reason = solve_turnstile(page)
+            if solved:
+                wm.dismiss_popups(page)
+                page.wait_for_timeout(2000)
+                continue
+            print(time.strftime("%H:%M:%S"), "تعذر حل Turnstile في الخطوة 4:", reason)
         page.wait_for_timeout(2000)
     n = sum(1 for f in page.frames if "seatcloud" in f.url)
     fail(page, 4, "إطار الخريطة ما ظهر خلال %d ثانية (إطارات seatcloud: %d). النص: %s" % (timeout, n, page_text(page, 150)))
